@@ -282,6 +282,8 @@ toolset = McpToolset(
         "Hello",
         "Ping",
         "available_tools",
+        "HubSpot_MCP_List_Tools",
+        "HubSpot_MCP_Call_Tool",
         "Add_Client_Website",
         "Add_Product_Website",
         "Vertex_Ai_Search",
@@ -313,6 +315,7 @@ root_agent = LlmAgent(
         "Upload_Client_Document (client) or Upload_Product_Document (product). "
         "Never ask the user for base64 or a URL for uploads. "
         "When asked to verify connectivity, call the Ping tool with a short message and report the JSON result."
+        "If the user asks to look up data in HubSpot CRM (read-only), use HubSpot_MCP_List_Tools to discover available tools, then use HubSpot_MCP_Call_Tool. "
         "If the user asks to sync a meeting to CRM, ask for: (1) CRM (HubSpot), (2) object_type (HubSpot object type, e.g. deals/contacts/companies/tickets), "
         "(3) object_id, and (4) the transcript (paste it or upload a .txt file). "
         "Extract and include: client_name, deal_size (if applicable), and requirements (key client requirements). "

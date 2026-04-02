@@ -61,6 +61,11 @@ type PingParams struct {
 	Message string `json:"message,omitempty" jsonschema:"Optional message"`
 }
 
+type HubSpotMCPCallToolParams struct {
+	ToolName      string `json:"tool_name" jsonschema:"Remote HubSpot MCP tool name to call"`
+	ArgumentsJSON string `json:"arguments_json,omitempty" jsonschema:"JSON object string for arguments (optional)"`
+}
+
 func jsonResult(v any) (*mcp.CallToolResult, any, error) {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -79,6 +84,52 @@ func textResult(s string) (*mcp.CallToolResult, any, error) {
 
 func newMCPLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+}
+
+type bearerAuthRoundTripper struct {
+	token string
+	base  http.RoundTripper
+}
+
+func (rt bearerAuthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := rt.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	r2 := req.Clone(req.Context())
+	r2.Header = req.Header.Clone()
+	if tok := strings.TrimSpace(rt.token); tok != "" {
+		r2.Header.Set("Authorization", "Bearer "+tok)
+	}
+	return base.RoundTrip(r2)
+}
+
+func hubspotMCPConnect(ctx context.Context) (*mcp.ClientSession, func(), error) {
+	token := strings.TrimSpace(os.Getenv("HUBSPOT_MCP_ACCESS_TOKEN"))
+	if token == "" {
+		return nil, nil, fmt.Errorf("missing env var HUBSPOT_MCP_ACCESS_TOKEN")
+	}
+	endpoint := strings.TrimSpace(os.Getenv("HUBSPOT_MCP_URL"))
+	if endpoint == "" {
+		endpoint = "https://mcp.hubspot.com/"
+	}
+	httpClient := &http.Client{
+		Timeout:   60 * time.Second,
+		Transport: bearerAuthRoundTripper{token: token, base: http.DefaultTransport},
+	}
+	t := &mcp.StreamableClientTransport{
+		Endpoint:             endpoint,
+		HTTPClient:           httpClient,
+		MaxRetries:           1,
+		DisableStandaloneSSE: true,
+	}
+	c := mcp.NewClient(&mcp.Implementation{Name: "pathfinder-hubspot-mcp-proxy", Version: "1.0"}, nil)
+	s, err := c.Connect(ctx, t, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { _ = s.Close() }
+	return s, cleanup, nil
 }
 
 func hubspotRequest(ctx context.Context, method string, path string, token string, body any) (*http.Response, []byte, error) {
@@ -703,6 +754,8 @@ func main() {
 		return jsonResult([]map[string]any{
 			{"name": "Hello", "description": "Greeting that confirms you are successfully connected to the system."},
 			{"name": "Ping", "description": "Quickly checks if the connection is active and working properly."},
+			{"name": "HubSpot_MCP_List_Tools", "description": "List read-only tools available from HubSpot's remote MCP server (requires HUBSPOT_MCP_ACCESS_TOKEN)."},
+			{"name": "HubSpot_MCP_Call_Tool", "description": "Call a read-only tool on HubSpot's remote MCP server (requires HUBSPOT_MCP_ACCESS_TOKEN)."},
 			{"name": "Add_Client_Website", "description": "Add a specific client's website so the system can start tracking and learning from their online content."},
 			{"name": "Add_Product_Website", "description": "Add a product-related website to the system to keep your product knowledge base up to date."},
 			{"name": "Vertex_Ai_Search", "description": "Ask a question to find specific answers or insights across all your saved client and product information."},
@@ -711,6 +764,55 @@ func main() {
 			{"name": "Create_Scientific_Briefing", "description": "Create a scientific, statistical pre-call briefing prompt using RAG from client/product docs and websites."},
 			{"name": "Sync_Meeting_To_CRM", "description": "Sync a meeting transcript into a CRM record and store the transcript in GCS."},
 		})
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "HubSpot_MCP_List_Tools",
+		Description: "List available tools from HubSpot's remote MCP server (read-only). Requires HUBSPOT_MCP_ACCESS_TOKEN.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, params map[string]any) (*mcp.CallToolResult, any, error) {
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		s, cleanup, err := hubspotMCPConnect(cctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer cleanup()
+		res, err := s.ListTools(cctx, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(res)
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "HubSpot_MCP_Call_Tool",
+		Description: "Call a specific read-only tool on HubSpot's remote MCP server. Requires HUBSPOT_MCP_ACCESS_TOKEN.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, params HubSpotMCPCallToolParams) (*mcp.CallToolResult, any, error) {
+		toolName := strings.TrimSpace(params.ToolName)
+		if toolName == "" {
+			return nil, nil, fmt.Errorf("tool_name is required")
+		}
+		args := map[string]any{}
+		if s := strings.TrimSpace(params.ArgumentsJSON); s != "" {
+			if err := json.Unmarshal([]byte(s), &args); err != nil {
+				return nil, nil, fmt.Errorf("arguments_json must be a JSON object string: %w", err)
+			}
+		}
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		sess, cleanup, err := hubspotMCPConnect(cctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer cleanup()
+		res, err := sess.CallTool(cctx, &mcp.CallToolParams{
+			Name:      toolName,
+			Arguments: args,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(res)
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
