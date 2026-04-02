@@ -1,0 +1,8 @@
+.env
+adk_agent/.env
+*.env
+env.yaml
+*.env.yaml
+adk_agent/env.yaml
+vendor/
+pathfinder-ai-web-6d3960b321f4.json
